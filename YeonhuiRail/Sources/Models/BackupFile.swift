@@ -1,7 +1,6 @@
 import Foundation
 import Security
 import CryptoKit
-import CommonCrypto
 
 // 100% wire-compatible with Android BackupFile.java (YRAILBK v1 & v2, PBKDF2-HMAC-SHA256 600,000 iters, AES-256-GCM)
 struct BackupPayload {
@@ -45,28 +44,18 @@ enum BackupCodec {
               let passData = password.data(using: .utf8) else {
             throw ValidationError("암호를 8~256자로 입력하세요.")
         }
-        var derived = Data(count: 32)
-        let status = derived.withUnsafeMutableBytes { derivedBytes in
-            salt.withUnsafeBytes { saltBytes in
-                passData.withUnsafeBytes { passBytes in
-                    CCKeyDerivationPBKDF2(
-                        CCPBKDFAlgorithm(kCCPBKDF2),
-                        passBytes.bindMemory(to: Int8.self).baseAddress,
-                        passData.count,
-                        saltBytes.bindMemory(to: UInt8.self).baseAddress,
-                        salt.count,
-                        CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256),
-                        iterations,
-                        derivedBytes.bindMemory(to: UInt8.self).baseAddress,
-                        32
-                    )
-                }
+        let hmacKey = SymmetricKey(data: passData)
+        var saltBlock = salt
+        saltBlock.append(contentsOf: [0, 0, 0, 1])
+        var u = Data(HMAC<SHA256>.authenticationCode(for: saltBlock, using: hmacKey))
+        var dk = u
+        for _ in 1..<iterations {
+            u = Data(HMAC<SHA256>.authenticationCode(for: u, using: hmacKey))
+            for i in 0..<32 {
+                dk[i] ^= u[i]
             }
         }
-        guard status == kCCSuccess else {
-            throw ValidationError("키 파생에 실패했습니다.")
-        }
-        return SymmetricKey(data: derived)
+        return SymmetricKey(data: dk)
     }
 
     static func encode(_ payload: BackupPayload, password: String) throws -> Data {
