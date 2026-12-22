@@ -1,0 +1,7 @@
+build/
+dist/
+Payload/
+*.xcodeproj
+WireGuardBridge.xcframework/
+go-wireguard/build/
+.DS_Store

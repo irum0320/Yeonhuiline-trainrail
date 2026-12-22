@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self';style-src 'unsafe-inline';script-src 'self'">
+<title>위치·기기 테스트</title>
+<style>
+* {box-sizing:border-box}
+body {margin:0; background:#f6f7fb; color:#151f3b; font:15px/1.5 system-ui,sans-serif}
+main {max-width:520px; margin:auto; padding:18px 16px}
+header {display:flex; justify-content:space-between; align-items:center; gap:8px; margin:0 0 12px}
+h1 {font-size:21px; color:#122675; margin:0; letter-spacing:-.6px}
+#state {font-size:13px; font-weight:700; color:#4f576b}
+#state.live {color:#006447}
+#state:before {content:""; display:inline-block; width:8px; height:8px; background:currentColor; margin-right:6px}
+canvas {width:100%; display:block; image-rendering:pixelated; background:#1950a7}
+.screen {border:2px solid; border-color:#555e78 white white #555e78; box-shadow:0 0 0 1px #c2c9d6}
+dl {display:grid; grid-template-columns:auto 1fr; margin:16px 0; background:white; border:1px solid #b3bdcf}
+dt,dd {margin:0; padding:8px 12px; border-bottom:1px solid #dbe0ec}
+dt {background:#e7ecf7; font-size:14px; color:#374260; font-weight:600}
+dd {font:600 16px/1.35 monospace; text-align:right; color:#0b327f; overflow-wrap:anywhere}
+dt:last-of-type,dd:last-of-type {border-bottom:0}
+.actions {display:flex; gap:9px}
+button {flex:1; font:inherit; font-weight:650; min-height:46px; color:inherit; background:#d8d9dc;
+    border:2px solid; border-color:white #424b62 #424b62 white; box-shadow:0 0 0 1px #9da7b9}
+button:active {border-color:#323843 white white #323843; background:#b8c5db}
+#once {background:#163faa; color:white; border-color:#84bdff #091856 #091856 #84bdff}
+#once:active {background:#102783}
+p {margin:14px 0 0; font-size:13px; color:#48516a; word-break:keep-all}
+#error {color:#a2252d}
+details {margin-top:12px; font-size:13px; grid-column:1/-1}
+summary {cursor:pointer; padding:9px 0; font-weight:650}
+#agent {display:block; white-space:pre-wrap; overflow-wrap:anywhere; padding:10px; background:#fff; border:1px inset #b3bdcf}
+.sunset body {background:#fff6e9; color:#422337}
+.sunset h1,.sunset dd {color:#852e51}
+.sunset dl,.sunset dt,.sunset dd {border-color:#debfaa}
+.sunset dt,.sunset button {background:#f0e3d1; color:#56314f}
+.sunset #once {background:#963854; border-color:#ffcdb1 #421938 #421938 #ffcdb1; color:white}
+.sunset #once:active {background:#6b203f}
+@media (max-height:480px) and (max-width:559px) {
+  main {padding:8px 11px}
+  h1 {font-size:18px}
+  header {margin-bottom:7px}
+  .screen {max-width:min(100%, 76vh); margin:auto}
+  dl {grid-template-columns:1fr 1fr; margin:9px 0}
+  dt,dd {text-align:center; padding:1px 4px; border:0}
+  dt {font-size:12px}
+  dd {font-size:14px; line-height:1.6}
+  dt:nth-of-type(1),dt:nth-of-type(2) {grid-row:1}
+  dt:nth-of-type(3),dt:nth-of-type(4) {grid-row:3}
+  button {min-height:42px}
+}
+@media (max-height:440px) and (min-width:560px) {
+  main {max-width:960px; display:grid; grid-template-columns:1fr 1fr; gap:10px 16px; padding:10px 14px}
+  header {grid-column:span 2; margin:0}
+  dl {margin:0} dt,dd {padding:4px 10px} p {margin:0}
+}
+#device{grid-column:1/-1;margin-top:10px;min-width:0}
+#device>summary{color:white;background:#123686;padding:10px 12px}
+.sunset #device>summary{background:#752145}
+#device table{width:100%;border-collapse:collapse;background:#fff;color:#142044;font-size:14px}
+#device th,#device td{border:1px solid #adb9d0;padding:7px 9px;text-align:left;overflow-wrap:anywhere}
+#device th{width:34%;background:#e9edf6;white-space:nowrap}
+#device small{display:block;color:#526484;font-weight:400;font-size:12px}
+#device p{margin:8px 0}
+#device textarea{width:100%;min-height:90px;margin-top:5px}
+#device code{color:#142044;font-size:13px}
+#device #copyState{line-height:1.45}
+</style>
+</head>
+<body>
+<main>
+<header><h1>위치·기기 테스트</h1><span id="state" role="status">대기 중</span></header>
+<div class="screen"><canvas width="360" height="180" aria-label="좌표의 대략적인 위치를 표시하는 세계 지도"></canvas></div>
+<dl aria-live="polite">
+  <dt>위도</dt><dd id="lat">—</dd>
+  <dt>경도</dt><dd id="lon">—</dd>
+  <dt>정확도</dt><dd id="acc">—</dd>
+  <dt>갱신 시각</dt><dd id="time">—</dd>
+</dl>
+<div class="actions"><button id="once">한 번 요청</button><button id="watch">구독 시작</button></div>
+<p id="error" role="alert" hidden></p>
+<p>아래 설정에서 모의 좌표를 바꾸면 구독 중인 위치가 바로 갱신됩니다.</p>
+<details id="device" open>
+<summary>페이지가 받은 기기 정보</summary>
+<p>실행 중인 웹뷰의 값입니다. 기기 종류와 이름은 브라우저 정보로 추정합니다.</p>
+<table aria-label="기기 정보 9개 항목"><tbody id="deviceRows"></tbody></table>
+<p id="dimensions"></p>
+<div class="actions"><button id="measure">다시 확인</button><button id="copyInfo">기기 정보 복사</button></div>
+<p role="status" id="copyState">복사할 때 위치와 계정 정보는 포함하지 않습니다.</p>
+<textarea id="copyText" readonly hidden aria-label="복사할 기기 정보"></textarea>
+<details><summary>User-Agent 원문과 브라우저 힌트</summary><code id="agent"></code><p id="hints"></p></details>
+</details>
+</main>
+<script src="device-report.js"></script>
+<script src="test.js"></script>
+</body>
+</html>

@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="ko"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';script-src 'self';connect-src https://api.ipify.org https://api6.ipify.org;form-action 'none';base-uri 'none'">
+<title>완행렬차 · 출발 전 검증</title>
+<style>
+*{box-sizing:border-box}body{--bg:#dadbdf;--navy:#132f88;--text:#13213f;--paper:#fff;--sub:#43546f;margin:0;padding:8px;background:var(--bg);color:var(--text);font:15px/1.45 "Malgun Gothic","Apple SD Gothic Neo",system-ui,sans-serif;word-break:keep-all;overflow-wrap:anywhere}
+body.night{--bg:#f3e3ca;--navy:#7a2345;--paper:#fffaf0;--text:#412130;--sub:#734957}
+main{max-width:656px;margin:auto}h1,h2,p,pre{margin:0}h1{padding:6px 10px;background:var(--navy);color:white;font-size:17px}h1 small{float:right;font-size:13px;margin-top:3px}
+section{margin:9px 0;background:var(--paper);padding:10px 12px;border:2px inset #d4daea}
+h2{font-size:16px;color:var(--navy);margin:0 0 7px}p{color:var(--sub);font-size:13px;margin:5px 0}
+b{font-weight:650}.line{display:flex;align-items:baseline;gap:8px;padding:4px 0;border-top:1px solid #a4a9bf55}
+.line>span{flex:0 0 70px;color:var(--sub);font-size:13px}.line>b{flex:1;min-width:0}
+.tag{background:#e6ebf7;color:#2c407a;float:right;font-size:12px;padding:2px 5px;font-weight:bold}
+.ok{color:#00573d;background:#d4f3e6}.warn{background:#ffe4b8;color:#7e3a00}
+details{margin-top:6px;border:1px solid #97a7c4}
+summary{font-weight:650;cursor:pointer;color:var(--navy);padding:8px;background:var(--bg)}
+summary:focus-visible{outline:2px dotted currentColor}
+pre{font:13px/1.5 Consolas,monospace;padding:10px;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
+#plan{font-weight:600;padding:3px 3px 0}.line>em{font-size:12px;font-style:normal;color:#984400}
+#summary{white-space:pre-line;padding:9px 12px;font-size:14px;font-weight:bold;border:1px solid currentColor}
+#expected[hidden]{display:none}
+</style>
+</head>
+<body><main id="verification">
+<h1><small id="stamp"></small>04　출발 전 검증</h1>
+<p id="plan"></p><p role="status" id="summary" hidden></p>
+<section><span class="tag" id="netState" role="status">조회 중</span><h2>외부 IP</h2>
+<div class="line" id="expected" hidden><span>희망 IP</span><b id="target"></b></div>
+<div class="line"><span>IPv4</span><b id="v4">조회 중…</b></div>
+<div class="line"><span>IPv6</span><b id="v6">조회 중…</b></div>
+<p id="netMessage">ipify에서 본 접속 주소입니다. 예상한 출구 주소와 비교하세요.</p></section>
+<section><span class="tag" id="geoState" role="status">조회 중</span><h2>웹페이지가 받은 위치</h2>
+<div class="line"><span>위도</span><b id="lat">—</b></div><div class="line"><span>경도</span><b id="lon">—</b></div>
+<div class="line"><span>정확도</span><b id="accuracy">—</b></div>
+<p id="position"></p></section>
+<section><span class="tag" id="deviceState" role="status">읽는 중</span><h2>기기 정보 · 해석</h2>
+<div id="interpreted"></div><p id="compare"></p>
+<details id="raw"><summary>평문 보기 · User-Agent와 기기 정보</summary><pre id="plain"></pre></details>
+</section>
+<p>검증 결과는 기록하지 않습니다. 화면 크기와 터치 수는 현재 웹뷰에서 읽은 값입니다.</p>
+</main><script src="device-report.js"></script><script src="verify.js"></script></body></html>
