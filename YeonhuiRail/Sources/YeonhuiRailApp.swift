@@ -234,9 +234,11 @@ struct RootContainerView: View {
                     OmakeCollectionView(app: app)
                 case .replay(let stop):
                     OmakeReplayView(app: app, stop: stop)
+                        .id(stop.id)
                 }
             }
             .padding(app.page == .browser ? 4 : 8)
+            .retroKeyboardToolbar()
 
             // Toast overlay
             if let toast = app.toastMessage {

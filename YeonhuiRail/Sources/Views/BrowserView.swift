@@ -2,6 +2,7 @@ import SwiftUI
 import WebKit
 import Network
 import CoreLocation
+import UIKit
 
 // MARK: - Local Asset HTML Builder (keeps https://appassets.androidplatform.net origin for Geolocation & mock-location.js!)
 enum WebAssetLoader {
@@ -17,7 +18,12 @@ enum WebAssetLoader {
     static func testPageHTML(vintage: Bool) -> String {
         var html = readAsset("test", ext: "html")
         let reportJS = readAsset("device-report", ext: "js")
-        let testJS = readAsset("test", ext: "js")
+        var testJS = readAsset("test", ext: "js")
+        // Ensure 25덕 sunset canvas renders even when loadHTMLString strips location.hash
+        testJS = testJS.replacingOccurrences(
+            of: "const sunset = location.hash === '#sunset';",
+            with: "const sunset = location.hash === '#sunset' || document.documentElement.classList.contains('sunset');"
+        )
         html = html.replacingOccurrences(of: "script-src 'self'", with: "script-src 'self' 'unsafe-inline'")
         if vintage {
             html = html.replacingOccurrences(of: "<html lang=\"ko\">", with: "<html lang=\"ko\" class=\"sunset\">")
@@ -36,6 +42,72 @@ enum WebAssetLoader {
         html = html.replacingOccurrences(of: "<script src=\"device-report.js\"></script><script src=\"verify.js\"></script>", with: inlineBlock)
         return html
     }
+
+    /// Bridges iOS CoreLocation into `navigator.geolocation` on HTTPS pages so real-location mode
+    /// works reliably in loadHTMLString (test.html / verify.html) and external HTTPS sites without repeated prompts.
+    static let realLocationBridgeScript: String = """
+    (() => {
+      'use strict';
+      if (location.protocol !== 'https:') return;
+      if (!window.webkit || !window.webkit.messageHandlers || !window.webkit.messageHandlers.railGeo) return;
+      let nextId = 1;
+      const pending = new Map();
+      const watches = new Map();
+      const post = payload => {
+        try { window.webkit.messageHandlers.railGeo.postMessage(payload); } catch {}
+      };
+      window.__railGeoDeliver = (id, pos) => {
+        const one = pending.get(id);
+        if (one) {
+          pending.delete(id);
+          try { one.success(pos); } catch {}
+          return;
+        }
+        const w = watches.get(id);
+        if (w) {
+          try { w.success(pos); } catch {}
+        }
+      };
+      window.__railGeoError = (id, code, message) => {
+        const err = { code, message, PERMISSION_DENIED: 1, POSITION_UNAVAILABLE: 2, TIMEOUT: 3 };
+        const one = pending.get(id);
+        if (one) {
+          pending.delete(id);
+          if (typeof one.error === 'function') { try { one.error(err); } catch {} }
+          return;
+        }
+        const w = watches.get(id);
+        if (w && typeof w.error === 'function') {
+          try { w.error(err); } catch {}
+        }
+      };
+      const geo = {
+        getCurrentPosition(success, error, options) {
+          if (typeof success !== 'function') throw new TypeError('success callback required');
+          const id = nextId++;
+          const timeoutMs = (options && Number.isFinite(options.timeout)) ? options.timeout : 12000;
+          const maxAgeMs = (options && Number.isFinite(options.maximumAge)) ? options.maximumAge : 5000;
+          pending.set(id, { success, error });
+          post({ action: 'once', id, timeoutMs, maxAgeMs });
+        },
+        watchPosition(success, error) {
+          if (typeof success !== 'function') throw new TypeError('success callback required');
+          const id = nextId++;
+          watches.set(id, { success, error });
+          post({ action: 'watch', id });
+          return id;
+        },
+        clearWatch(id) {
+          if (watches.delete(id)) {
+            post({ action: 'clear', id });
+          }
+        }
+      };
+      try {
+        Object.defineProperty(navigator, 'geolocation', { configurable: true, value: geo });
+      } catch {}
+    })();
+    """
 
     static func documentStartScript(
         store: RailStore,
@@ -71,7 +143,9 @@ enum WebAssetLoader {
                 chunks.append(tpl.replacingOccurrences(of: "RAIL_ANDROID_HINTS", with: jsonStr))
             }
         }
-        if !realLocation {
+        if realLocation {
+            chunks.append(realLocationBridgeScript)
+        } else {
             let tpl = readAsset("mock-location", ext: "js")
             let script = tpl
                 .replacingOccurrences(of: "MOCK_LATITUDE", with: String(lat))
@@ -86,8 +160,7 @@ enum WebAssetLoader {
         trip: Trip,
         store: RailStore,
         expectedIp: String,
-        silent: Bool,
-        defaultUA: String
+        silent: Bool
     ) -> String {
         let model = store.devices.get(trip.agent)
         var obj: [String: Any] = [
@@ -98,19 +171,19 @@ enum WebAssetLoader {
             "pwa": store.pwa(for: model.id),
             "name": model.summary,
             "night": store.vintage,
-            "jitter": trip.jitter,
-            "ua": store.devices.userAgent(for: model.id, defaultAgent: defaultUA)
+            "jitter": trip.jitter
         ]
+        if let customUA = store.devices.customUserAgent(for: model.id) {
+            obj["ua"] = customUA
+        }
         if !trip.real {
             obj["lat"] = trip.lat
             obj["lon"] = trip.lon
         }
-        if model.type == .android {
-            if let code = model.value {
-                obj["model"] = code
-                obj["version"] = model.platformVersion
-                obj["mobile"] = !model.tablet
-            }
+        if model.type == .android, let code = model.value {
+            obj["model"] = code
+            obj["version"] = model.platformVersion
+            obj["mobile"] = !model.tablet
             let engVer = model.engineVersion.isEmpty ? "135.0.7049.111" : model.engineVersion
             let isSamsung = model.app == .samsung
             let brandName = isSamsung ? "Samsung Browser" : (model.app == .chrome ? "Google Chrome" : "Android WebView")
@@ -127,8 +200,20 @@ enum WebAssetLoader {
     }
 }
 
+// MARK: - Weak WKScriptMessageHandler Proxy (Prevents Retain Cycles)
+private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
+    weak var target: WKScriptMessageHandler?
+    init(_ target: WKScriptMessageHandler) { self.target = target }
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        target?.userContentController(userContentController, didReceive: message)
+    }
+}
+
 // MARK: - Reusable WKWebView Wrapper
 final class RailWebController: ObservableObject {
+    // Dedicated persistent store UUID for VPN sessions so proxy config never bleeds into direct browsing
+    static let vpnDataStoreID = UUID(uuidString: "7B93E8A4-6F21-4D0E-A912-C31E5A9B4F01")!
+
     weak var webView: WKWebView?
     @Published var currentURL: String = ""
     @Published var isLoading: Bool = false
@@ -140,7 +225,6 @@ final class RailWebController: ObservableObject {
     @Published var viewportText: String = ""
 
     var activeDataStore: WKWebsiteDataStore = .default()
-    var defaultUserAgent: String = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.6 Mobile/15E148 Safari/604.1"
 
     func load(urlString: String, vintage: Bool) {
         guard let wv = webView else { return }
@@ -180,7 +264,7 @@ final class RailWebController: ObservableObject {
         if !src.isEmpty {
             ucc.addUserScript(WKUserScript(source: src, injectionTime: .atDocumentStart, forMainFrameOnly: false))
         }
-        wv.customUserAgent = store.devices.userAgent(for: trip.agent, defaultAgent: defaultUserAgent)
+        wv.customUserAgent = store.devices.customUserAgent(for: trip.agent)
     }
 
     func reload(vintage: Bool) {
@@ -262,6 +346,7 @@ final class RailWebController: ObservableObject {
 struct RailWKWebView: UIViewRepresentable {
     let controller: RailWebController
     let store: RailStore
+    let location: LocationService
     let trip: Trip
     let proxyConfig: ProxyConfiguration?
     let isVerifyMode: Bool
@@ -276,8 +361,16 @@ struct RailWKWebView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
-        // Use persistent store for normal browsing, non-persistent for verify sandbox
-        let dataStore: WKWebsiteDataStore = isVerifyMode ? .nonPersistent() : .default()
+        // Use isolated persistent store for VPN sessions, default for direct, nonPersistent for verify
+        let dataStore: WKWebsiteDataStore
+        if isVerifyMode {
+            dataStore = .nonPersistent()
+        } else if trip.vpn {
+            dataStore = WKWebsiteDataStore(forIdentifier: RailWebController.vpnDataStoreID)
+        } else {
+            dataStore = .default()
+        }
+
         if trip.vpn, let proxy = proxyConfig {
             dataStore.proxyConfigurations = [proxy]
         } else {
@@ -287,6 +380,8 @@ struct RailWKWebView: UIViewRepresentable {
         config.allowsInlineMediaPlayback = true
 
         let ucc = WKUserContentController()
+        ucc.add(WeakScriptMessageHandler(context.coordinator), name: "railGeo")
+
         let script = WebAssetLoader.documentStartScript(
             store: store,
             agentId: trip.agent,
@@ -304,19 +399,18 @@ struct RailWKWebView: UIViewRepresentable {
         wv.navigationDelegate = context.coordinator
         wv.uiDelegate = context.coordinator
         wv.allowsBackForwardNavigationGestures = !isVerifyMode
-        wv.customUserAgent = store.devices.userAgent(for: trip.agent, defaultAgent: controller.defaultUserAgent)
+        wv.customUserAgent = store.devices.customUserAgent(for: trip.agent)
 
         controller.webView = wv
         controller.activeDataStore = dataStore
-        context.coordinator.observe(wv)
+        context.coordinator.attach(wv)
 
         if isVerifyMode {
             let planJSON = WebAssetLoader.verifyPlanJSON(
                 trip: trip,
                 store: store,
                 expectedIp: expectedIp,
-                silent: silentVerify,
-                defaultUA: controller.defaultUserAgent
+                silent: silentVerify
             )
             controller.loadVerify(planJSON: planJSON)
         } else {
@@ -330,22 +424,34 @@ struct RailWKWebView: UIViewRepresentable {
         let w = Int(uiView.bounds.width.rounded())
         let h = Int(uiView.bounds.height.rounded())
         if w > 0 && h > 0 {
-            let txt = "웹뷰 영역  \(w) × \(h) pt"
+            let txt = "웹뷰  \(w)×\(h) pt"
             if controller.viewportText != txt {
                 DispatchQueue.main.async { controller.viewportText = txt }
             }
         }
     }
 
-    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+    static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
+        uiView.configuration.userContentController.removeScriptMessageHandler(forName: "railGeo")
+        coordinator.cleanup()
+    }
+
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
         let parent: RailWKWebView
+        private weak var webView: WKWebView?
         private var progObs: NSKeyValueObservation?
+        private let watchPrefix = "wv-\(UUID().uuidString)-"
 
         init(_ parent: RailWKWebView) {
             self.parent = parent
         }
 
-        func observe(_ wv: WKWebView) {
+        deinit {
+            cleanup()
+        }
+
+        func attach(_ wv: WKWebView) {
+            self.webView = wv
             progObs = wv.observe(\.estimatedProgress, options: [.new]) { [weak self] wv, _ in
                 DispatchQueue.main.async {
                     guard let self else { return }
@@ -357,6 +463,75 @@ struct RailWKWebView: UIViewRepresentable {
             }
         }
 
+        func cleanup() {
+            progObs?.invalidate()
+            progObs = nil
+            let loc = parent.location
+            let pfx = watchPrefix
+            DispatchQueue.main.async {
+                loc.removeWatchers(withPrefix: pfx)
+            }
+        }
+
+        // MARK: - CoreLocation JS Bridge (Real Location Mode)
+        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard message.name == "railGeo",
+                  let body = message.body as? [String: Any],
+                  let action = body["action"] as? String,
+                  let id = body["id"] as? Int else { return }
+
+            switch action {
+            case "once":
+                let timeoutSec = Double(body["timeoutMs"] as? Double ?? 12000) / 1000.0
+                let maxAgeSec = Double(body["maxAgeMs"] as? Double ?? 5000) / 1000.0
+                parent.location.requestPosition(timeout: timeoutSec, maximumAge: maxAgeSec) { [weak self] res in
+                    self?.deliverGeoResult(id: id, result: res)
+                }
+            case "watch":
+                parent.location.addWatcher(id: "\(watchPrefix)\(id)") { [weak self] res in
+                    self?.deliverGeoResult(id: id, result: res)
+                }
+            case "clear":
+                parent.location.removeWatcher(id: "\(watchPrefix)\(id)")
+            default:
+                break
+            }
+        }
+
+        private func deliverGeoResult(id: Int, result: Result<CLLocation, LocationService.GeoBridgeError>) {
+            guard let wv = webView else { return }
+            switch result {
+            case .success(let loc):
+                let altStr = loc.verticalAccuracy >= 0 ? String(loc.altitude) : "null"
+                let altAccStr = loc.verticalAccuracy >= 0 ? String(loc.verticalAccuracy) : "null"
+                let headingStr = loc.course >= 0 ? String(loc.course) : "null"
+                let speedStr = loc.speed >= 0 ? String(loc.speed) : "null"
+                let ts = Int64(loc.timestamp.timeIntervalSince1970 * 1000.0)
+                let js = """
+                window.__railGeoDeliver && window.__railGeoDeliver(\(id), {
+                  coords: {
+                    latitude: \(loc.coordinate.latitude),
+                    longitude: \(loc.coordinate.longitude),
+                    accuracy: \(max(1.0, loc.horizontalAccuracy)),
+                    altitude: \(altStr),
+                    altitudeAccuracy: \(altAccStr),
+                    heading: \(headingStr),
+                    speed: \(speedStr)
+                  },
+                  timestamp: \(ts)
+                });
+                """
+                wv.evaluateJavaScript(js, completionHandler: nil)
+            case .failure(let err):
+                let escaped = err.message
+                    .replacingOccurrences(of: "\\", with: "\\\\")
+                    .replacingOccurrences(of: "'", with: "\\'")
+                let js = "window.__railGeoError && window.__railGeoError(\(id), \(err.code.rawValue), '\(escaped)');"
+                wv.evaluateJavaScript(js, completionHandler: nil)
+            }
+        }
+
+        // MARK: - WKNavigationDelegate
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
             guard let url = navigationAction.request.url else {
                 decisionHandler(.cancel)
@@ -420,11 +595,55 @@ struct RailWKWebView: UIViewRepresentable {
             }
         }
 
+        // MARK: - WKUIDelegate (Popups & JS Alert / Confirm / Prompt)
         func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
             if navigationAction.targetFrame == nil, let url = navigationAction.request.url, url.scheme?.lowercased() == "https" {
                 webView.load(navigationAction.request)
             }
             return nil
+        }
+
+        private func topViewController() -> UIViewController? {
+            let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            let window = scenes.flatMap(\.windows).first { $0.isKeyWindow } ?? scenes.flatMap(\.windows).first
+            var vc = window?.rootViewController
+            while let presented = vc?.presentedViewController {
+                vc = presented
+            }
+            return vc
+        }
+
+        func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) {
+            guard !parent.silentVerify, let vc = topViewController() else {
+                completionHandler()
+                return
+            }
+            let alert = UIAlertController(title: frame.request.url?.host ?? "알림", message: message, preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "확인", style: .default) { _ in completionHandler() })
+            vc.present(alert, animated: true)
+        }
+
+        func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
+            guard !parent.silentVerify, let vc = topViewController() else {
+                completionHandler(false)
+                return
+            }
+            let alert = UIAlertController(title: frame.request.url?.host ?? "확인", message: message, preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "취소", style: .cancel) { _ in completionHandler(false) })
+            alert.addAction(UIAlertAction(title: "확인", style: .default) { _ in completionHandler(true) })
+            vc.present(alert, animated: true)
+        }
+
+        func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (String?) -> Void) {
+            guard !parent.silentVerify, let vc = topViewController() else {
+                completionHandler(nil)
+                return
+            }
+            let alert = UIAlertController(title: frame.request.url?.host ?? "입력", message: prompt, preferredStyle: .alert)
+            alert.addTextField { $0.text = defaultText }
+            alert.addAction(UIAlertAction(title: "취소", style: .cancel) { _ in completionHandler(nil) })
+            alert.addAction(UIAlertAction(title: "확인", style: .default) { _ in completionHandler(alert.textFields?.first?.text) })
+            vc.present(alert, animated: true)
         }
     }
 }
@@ -433,9 +652,11 @@ struct RailWKWebView: UIViewRepresentable {
 struct BrowserScreenView: View {
     @ObservedObject var app: AppCoordinator
     @ObservedObject var wg: WireGuardManager
+    @ObservedObject var location: LocationService
     @StateObject private var webCtrl = RailWebController()
 
     @State private var urlInput: String = ""
+    @FocusState private var urlFocused: Bool
     @State private var showTools: Bool = false
     @State private var showSettings: Bool = false
     @State private var showDevicePicker: Bool = false
@@ -450,6 +671,7 @@ struct BrowserScreenView: View {
     init(app: AppCoordinator) {
         self.app = app
         self.wg = app.wg
+        self.location = app.location
     }
 
     var body: some View {
@@ -467,6 +689,7 @@ struct BrowserScreenView: View {
                 // Address Bar
                 HStack(spacing: 4) {
                     Button {
+                        urlFocused = false
                         webCtrl.load(urlString: Trip.testURL, vintage: theme.vintage)
                     } label: {
                         PixelSprite(name: "house", size: 20)
@@ -476,14 +699,24 @@ struct BrowserScreenView: View {
                     .buttonStyle(.plain)
 
                     RetroTextField(placeholder: "HTTPS 주소", text: $urlInput, theme: theme, keyboard: .URL)
+                        .focused($urlFocused)
+                        .submitLabel(.go)
                         .onSubmit { navigateToInput() }
+                        .onChange(of: urlFocused) { _, focused in
+                            if focused {
+                                if urlInput == "내장 테스트" { urlInput = "" }
+                            } else if urlInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                urlInput = webCtrl.currentURL
+                            }
+                        }
 
                     RetroButton(title: "이동", theme: theme, minHeight: 38) {
                         navigateToInput()
                     }
-                    .frame(width: 56)
+                    .frame(width: 52)
 
                     Button {
+                        urlFocused = false
                         webCtrl.reload(vintage: theme.vintage)
                     } label: {
                         PixelSprite(name: "refresh", size: 20)
@@ -494,6 +727,13 @@ struct BrowserScreenView: View {
                 }
                 .padding(.top, 4)
 
+                if webCtrl.isLoading {
+                    ProgressView(value: max(0.05, webCtrl.progress), total: 1.0)
+                        .progressViewStyle(.linear)
+                        .tint(theme.accent)
+                        .padding(.horizontal, 2)
+                }
+
                 if !webCtrl.errorBanner.isEmpty {
                     Text(webCtrl.errorBanner)
                         .font(.system(size: 12, weight: .bold))
@@ -502,10 +742,11 @@ struct BrowserScreenView: View {
                         .padding(.horizontal, 6)
                 }
 
-                // WebView
+                // WebView (rebuilds cleanly if VPN mode or proxy port changes)
                 RailWKWebView(
                     controller: webCtrl,
                     store: app.store,
+                    location: app.location,
                     trip: trip,
                     proxyConfig: wg.proxyConfiguration,
                     isVerifyMode: false,
@@ -514,6 +755,7 @@ struct BrowserScreenView: View {
                     onLastUrl: { app.store.setLastUrl($0) },
                     onNonHttpsBlocked: { app.showToast("HTTPS 주소만 열 수 있습니다.") }
                 )
+                .id("\(trip.vpn)-\(wg.proxyPort)")
                 .retroBevel(theme, inset: true, fill: .white)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
@@ -522,32 +764,53 @@ struct BrowserScreenView: View {
                     browserToolsDrawer(theme: theme)
                 }
 
-                // Bottom Bar
-                HStack(spacing: 5) {
-                    RetroButton(title: "승강장 · VPN \(wg.state.rawValue)", theme: theme, icon: "train_icon", minHeight: 40) {
+                // Compact iPhone-friendly Bottom Bar
+                HStack(spacing: 4) {
+                    RetroButton(
+                        title: trip.vpn ? "승강장 · \(wg.state == .connected ? "VPN" : wg.state.rawValue)" : "승강장",
+                        theme: theme,
+                        icon: "train_icon",
+                        minHeight: 40
+                    ) {
+                        urlFocused = false
                         app.goHome()
                     }
-                    RetroButton(title: trip.real ? "실제 위치 · 설정" : "모의 위치 · 설정", theme: theme, icon: "settings", minHeight: 40) {
+                    RetroButton(
+                        title: trip.real ? "실제 · 설정" : "모의 · 설정",
+                        theme: theme,
+                        icon: "settings",
+                        minHeight: 40
+                    ) {
+                        urlFocused = false
                         latText = String(trip.lat)
                         lonText = String(trip.lon)
                         if trip.real { app.location.startUpdating() }
                         showSettings = true
                     }
-                    RetroButton(title: showTools ? "도구 숨기기" : "도구 보기", theme: theme, minHeight: 40) {
+                    RetroButton(
+                        title: showTools ? "도구 닫기" : "도구",
+                        theme: theme,
+                        selected: showTools,
+                        minHeight: 40
+                    ) {
+                        urlFocused = false
                         withAnimation(.easeInOut(duration: 0.15)) { showTools.toggle() }
                     }
-                    .frame(width: 90)
+                    .frame(width: 74)
                 }
             }
             .padding(2)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onChange(of: webCtrl.currentURL) { _, newVal in
-            urlInput = newVal
+            if !urlFocused {
+                urlInput = newVal
+            }
         }
         .onChange(of: wg.state) { _, newState in
-            if app.ride.vpn && !newState.isRunning {
+            if app.ride.vpn && (newState == .off || newState == .failed || newState == .revoked) {
                 app.goHome()
-                app.showAlert(title: "VPN 연결 확인 필요", message: "VPN 연결을 확인할 수 없어 웹뷰를 닫았습니다. 연결을 확인하고 다시 탑승하세요.")
+                app.showAlert(title: "VPN 연결 확인 필요", message: "VPN 연결이 종료되어 웹뷰를 닫았습니다. 연결을 확인하고 다시 탑승하세요.")
             }
         }
         .sheet(isPresented: $showSettings) {
@@ -568,8 +831,10 @@ struct BrowserScreenView: View {
     }
 
     private func navigateToInput() {
+        urlFocused = false
+        hideKeyboard()
         let trimmed = urlInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed == "내장 테스트" || trimmed == Trip.testURL {
+        if trimmed.isEmpty || trimmed == "내장 테스트" || trimmed == Trip.testURL {
             webCtrl.load(urlString: Trip.testURL, vintage: app.theme.vintage)
             return
         }
@@ -593,31 +858,37 @@ struct BrowserScreenView: View {
                 HStack(spacing: 6) {
                     PixelSprite(name: "computer", size: 18)
                     Text(webCtrl.pageStatus)
-                        .font(.system(size: 14, weight: .bold))
+                        .font(.system(size: 13, weight: .bold))
                         .foregroundColor(theme.accent)
+                        .lineLimit(1)
                     Spacer()
                     Text(webCtrl.viewportText)
                         .font(.system(size: 11))
                         .foregroundColor(theme.muted)
+                        .lineLimit(1)
                 }
-                Text("VPN · \(wg.state.rawValue)   |   \(app.ride.real ? "실제 위치" : (app.ride.jitter ? "모의 위치 · 흔들림 켜짐" : "모의 위치"))")
+                Text("VPN · \(wg.state.rawValue)   |   \(app.ride.real ? "실제 위치" : (app.ride.jitter ? "모의 위치 · 흔들림" : "모의 위치"))")
                     .font(.system(size: 12))
                     .foregroundColor(theme.ink)
+                    .lineLimit(1)
                 Text("\(model.summary) · \(model.browserName) · PWA \(app.store.pwa(for: model.id) ? "켜짐" : "꺼짐")")
                     .font(.system(size: 12, weight: .bold))
                     .foregroundColor(theme.muted)
+                    .lineLimit(1)
             }
             .padding(8)
             .frame(maxWidth: .infinity, alignment: .leading)
             .retroBevel(theme, inset: true, fill: .white)
 
-            HStack(spacing: 5) {
-                RetroButton(title: "← 뒤로", theme: theme, minHeight: 38, disabled: !webCtrl.canGoBack) {
+            HStack(spacing: 4) {
+                RetroButton(title: "←", theme: theme, minHeight: 38, disabled: !webCtrl.canGoBack) {
                     webCtrl.webView?.goBack()
                 }
-                RetroButton(title: "앞으로 →", theme: theme, minHeight: 38, disabled: !webCtrl.canGoForward) {
+                .frame(width: 44)
+                RetroButton(title: "→", theme: theme, minHeight: 38, disabled: !webCtrl.canGoForward) {
                     webCtrl.webView?.goForward()
                 }
+                .frame(width: 44)
                 RetroButton(title: "위치 확인", theme: theme, icon: "pin", minHeight: 38) {
                     app.showToast("위치를 확인하는 중…")
                     webCtrl.probeLocation { msg in
@@ -691,6 +962,7 @@ struct BrowserScreenView: View {
                         )
 
                         RetroButton(title: "모의 좌표 적용", theme: theme, primary: true) {
+                            hideKeyboard()
                             do {
                                 let (lat, lon) = try Trip.parseCoordinates(latText: latText, lonText: lonText)
                                 let wasReal = app.ride.real
@@ -713,6 +985,7 @@ struct BrowserScreenView: View {
 
                         HStack(spacing: 8) {
                             RetroButton(title: "좌표 저장", theme: theme, icon: "disk") {
+                                hideKeyboard()
                                 if let (lat, lon) = try? Trip.parseCoordinates(latText: latText, lonText: lonText) {
                                     saveLocCoords = (lat, lon)
                                     showSaveLocSheet = true
@@ -721,7 +994,11 @@ struct BrowserScreenView: View {
                                 }
                             }
                             RetroButton(title: "저장 목록", theme: theme, icon: "folder") {
-                                showLocListSheet = true
+                                if app.store.savedLocations().isEmpty {
+                                    app.showToast("‘좌표 저장’으로 위치를 먼저 저장하세요.")
+                                } else {
+                                    showLocListSheet = true
+                                }
                             }
                         }
 
@@ -734,7 +1011,11 @@ struct BrowserScreenView: View {
                             .font(.system(size: 12))
                             .foregroundColor(theme.muted)
 
-                        if !app.ride.real || !app.location.isAuthorized {
+                        if location.isDenied {
+                            RetroButton(title: "iOS 위치 설정 열기", theme: theme, icon: "settings") {
+                                location.openAppSettings()
+                            }
+                        } else if !app.ride.real || !location.isAuthorized {
                             RetroButton(title: "실제 위치 사용", theme: theme) {
                                 app.location.requestPermission { allowed in
                                     if allowed {
@@ -752,7 +1033,7 @@ struct BrowserScreenView: View {
                         }
 
                         if app.ride.real {
-                            if let loc = app.location.latestLocation {
+                            if let loc = location.latestLocation {
                                 Text(String(format: "현재 실제 위치\n위도: %.6f\n경도: %.6f\n정확도: %.0f m", loc.coordinate.latitude, loc.coordinate.longitude, loc.horizontalAccuracy))
                                     .font(.system(size: 13))
                                     .foregroundColor(theme.ink)
@@ -780,7 +1061,7 @@ struct BrowserScreenView: View {
                             }
                         }
 
-                        if model.type == .android {
+                        if model.supportsBrowserChoice {
                             RetroButton(title: "브라우저 · \(model.browserName)", theme: theme) {
                                 showBrowserVersionDialog = true
                             }
@@ -799,17 +1080,36 @@ struct BrowserScreenView: View {
                             theme: theme
                         )
 
-                        RetroButton(title: "현재 페이지 위치 확인", theme: theme, icon: "pin") {
+                        RetroButton(title: "이 페이지 위치 확인", theme: theme, icon: "pin") {
                             showSettings = false
+                            app.showToast("위치를 확인하는 중…")
                             webCtrl.probeLocation { msg in
                                 app.showAlert(title: "위치 확인 결과", message: msg)
+                            }
+                        }
+
+                        RetroButton(title: "내장 테스트 열기", theme: theme, icon: "house") {
+                            showSettings = false
+                            webCtrl.load(urlString: Trip.testURL, vintage: theme.vintage)
+                        }
+
+                        RetroButton(title: "웹뷰 캐시 및 쿠키 비우기", theme: theme, destructive: true) {
+                            let types = WKWebsiteDataStore.allWebsiteDataTypes()
+                            WKWebsiteDataStore.default().removeData(ofTypes: types, modifiedSince: .distantPast) {}
+                            WKWebsiteDataStore(forIdentifier: RailWebController.vpnDataStoreID).removeData(ofTypes: types, modifiedSince: .distantPast) {
+                                app.showToast("캐시와 쿠키를 비웠습니다.")
                             }
                         }
                     }
                     .padding(12)
                 }
+                .scrollDismissesKeyboard(.interactively)
             }
             .padding(10)
+        }
+        .retroKeyboardToolbar()
+        .onDisappear {
+            app.location.stopUpdating()
         }
         .sheet(isPresented: $showSaveLocSheet) {
             SaveLocationSheet(lat: saveLocCoords.0, lon: saveLocCoords.1, store: app.store, theme: theme) {

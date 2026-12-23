@@ -105,6 +105,7 @@ struct LocalWizardStepView: View {
                     .padding(10)
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
         }
         .onAppear { syncFromRide() }
         .onChange(of: step) { _, _ in syncFromRide() }
@@ -331,6 +332,12 @@ struct TripStepFormBody: View {
                     .font(.system(size: 13))
                     .foregroundColor(theme.muted)
 
+                if app.location.isDenied {
+                    RetroButton(title: "iOS 위치 설정 열기", theme: theme, icon: "settings") {
+                        app.location.openAppSettings()
+                    }
+                }
+
                 if !isLocal {
                     RetroButton(title: capturingGps ? "현재 좌표 확인 중…" : "현재 좌표 저장", theme: theme, icon: "pin", disabled: capturingGps) {
                         capturingGps = true
@@ -416,7 +423,7 @@ struct TripStepFormBody: View {
                 RetroButton(
                     title: "브라우저 · \(model.browserName)",
                     theme: theme,
-                    disabled: model.type != .android
+                    disabled: !model.supportsBrowserChoice
                 ) {
                     showBrowserDialog = true
                 }
@@ -510,118 +517,122 @@ struct VerificationStepView: View {
         let theme = app.theme
         let model = app.store.devices.get(app.ride.agent)
 
-        if showVerifyWeb {
-            RetroWindow(
-                title: "완행렬차 · 검증",
-                icon: "train_icon",
-                theme: theme,
-                onHelp: { app.helpTopic = "web" },
-                onClose: { stopTimer(); app.goHome() }
-            ) {
-                VStack(spacing: 6) {
-                    RailWKWebView(
-                        controller: webCtrl,
-                        store: app.store,
-                        trip: app.ride,
-                        proxyConfig: wg.proxyConfiguration,
-                        isVerifyMode: true,
-                        silentVerify: false,
-                        expectedIp: wg.expectedIp,
-                        onLastUrl: nil,
-                        onNonHttpsBlocked: nil
-                    )
-                    .id(verifyKey)
-                    .retroBevel(theme, inset: true, fill: .white)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                    HStack(spacing: 5) {
-                        RetroButton(title: "이전", theme: theme) {
-                            showVerifyWeb = false
-                            app.page = .localForm(step: 2)
-                        }
-                        RetroButton(title: "다시 검증", theme: theme) {
-                            verifyKey = UUID()
-                        }
-                        RetroButton(title: "다음", theme: theme, trailingArrow: true, primary: true) {
-                            app.page = .localForm(step: 3)
-                        }
-                    }
-                }
-                .padding(4)
-            }
-            .onChange(of: wg.state) { _, newState in
-                if app.ride.vpn && !newState.isRunning {
-                    showVerifyWeb = false
-                    isError = true
-                    statusText = "VPN 연결이 끊겨 검증을 종료했습니다."
-                }
-            }
-        } else {
-            RetroWindow(
-                title: "완행렬차",
-                icon: "train_icon",
-                theme: theme,
-                onHelp: { app.helpTopic = "web" },
-                onClose: { stopTimer(); app.goHome() }
-            ) {
-                ScrollView {
-                    VStack(spacing: 10) {
-                        RailSceneView(
-                            mode: 1,
-                            vintage: theme.vintage,
-                            showLogo: false,
-                            departing: false,
-                            route: app.localRoute,
-                            train: app.store.assignedTrain(mode: 1),
-                            consist: nil,
-                            kihaImage: app.store.kihaImage,
-                            onDiscovery: { app.store.discover($0) }
+        Group {
+            if showVerifyWeb {
+                RetroWindow(
+                    title: "완행렬차 · 검증",
+                    icon: "train_icon",
+                    theme: theme,
+                    onHelp: { app.helpTopic = "web" },
+                    onClose: { stopTimer(); app.goHome() }
+                ) {
+                    VStack(spacing: 6) {
+                        RailWKWebView(
+                            controller: webCtrl,
+                            store: app.store,
+                            location: app.location,
+                            trip: app.ride,
+                            proxyConfig: wg.proxyConfiguration,
+                            isVerifyMode: true,
+                            silentVerify: false,
+                            expectedIp: wg.expectedIp,
+                            onLastUrl: nil,
+                            onNonHttpsBlocked: nil
                         )
-                        .aspectRatio(320.0 / 144.0, contentMode: .fit)
-                        .retroBevel(theme, inset: true, fill: .black)
+                        .id(verifyKey)
+                        .retroBevel(theme, inset: true, fill: .white)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                        VStack(alignment: .leading, spacing: 10) {
-                            RetroTimeline(activeStep: 3, theme: theme)
-                            RetroSectionHeader(title: "출발 전 검증", trailing: app.ride.vpn ? "VPN 사용" : "VPN 사용 안 함", theme: theme)
-
-                            Text("\(model.summary) · \(model.browserName)\(app.store.pwa(for: model.id) ? " · PWA" : "")")
-                                .font(.system(size: 15, weight: .bold))
-                                .foregroundColor(theme.accent)
-                            Text(app.ride.real ? "현재 위치 · 기기 위치 권한 사용" : "모의 좌표 · \(app.ride.lat), \(app.ride.lon)")
-                                .font(.system(size: 13))
-                                .foregroundColor(theme.muted)
-                            Text("검증 실행 시 선택한 VPN 설정을 적용합니다. ipify에 접속해 외부 IPv4와 IPv6를 확인합니다. 접속 IP와 일반 요청 헤더가 전달되며 위치와 기기 진단 결과는 이 화면에서만 확인합니다.")
-                                .font(.system(size: 12))
-                                .foregroundColor(theme.muted)
-
-                            Text(statusText)
-                                .font(.system(size: 14, weight: isError ? .bold : .regular))
-                                .foregroundColor(isError ? theme.red : theme.accent)
-
-                            RetroButton(title: isWaitingNetwork ? "확인 중…" : "검증 실행", theme: theme, disabled: isWaitingNetwork) {
-                                beginVerification()
+                        HStack(spacing: 5) {
+                            RetroButton(title: "이전", theme: theme) {
+                                showVerifyWeb = false
+                                app.page = .localForm(step: 2)
                             }
-
-                            HStack(spacing: 8) {
-                                RetroButton(title: "이전", theme: theme) {
-                                    stopTimer()
-                                    app.page = .localForm(step: 2)
-                                }
-                                .frame(width: 96)
-                                RetroButton(title: "다음", theme: theme, trailingArrow: true, primary: true) {
-                                    stopTimer()
-                                    app.page = .localForm(step: 3)
-                                }
+                            RetroButton(title: "다시 검증", theme: theme) {
+                                verifyKey = UUID()
                             }
-
-                            TicketSummaryCard(title: "검증할 승차권", trip: app.ride, editingStep: -1, isLocal: true, store: app.store, theme: theme)
+                            RetroButton(title: "다음", theme: theme, trailingArrow: true, primary: true) {
+                                app.page = .localForm(step: 3)
+                            }
                         }
-                        .padding(10)
+                    }
+                    .padding(4)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .onChange(of: wg.state) { _, newState in
+                    if app.ride.vpn && (newState == .off || newState == .failed || newState == .revoked) {
+                        showVerifyWeb = false
+                        isError = true
+                        statusText = "VPN 연결이 끊겨 검증을 종료했습니다."
+                    }
+                }
+            } else {
+                RetroWindow(
+                    title: "완행렬차",
+                    icon: "train_icon",
+                    theme: theme,
+                    onHelp: { app.helpTopic = "web" },
+                    onClose: { stopTimer(); app.goHome() }
+                ) {
+                    ScrollView {
+                        VStack(spacing: 10) {
+                            RailSceneView(
+                                mode: 1,
+                                vintage: theme.vintage,
+                                showLogo: false,
+                                departing: false,
+                                route: app.localRoute,
+                                train: app.store.assignedTrain(mode: 1),
+                                consist: nil,
+                                kihaImage: app.store.kihaImage,
+                                onDiscovery: { app.store.discover($0) }
+                            )
+                            .aspectRatio(320.0 / 144.0, contentMode: .fit)
+                            .retroBevel(theme, inset: true, fill: .black)
+
+                            VStack(alignment: .leading, spacing: 10) {
+                                RetroTimeline(activeStep: 3, theme: theme)
+                                RetroSectionHeader(title: "출발 전 검증", trailing: app.ride.vpn ? "VPN 사용" : "VPN 사용 안 함", theme: theme)
+
+                                Text("\(model.summary) · \(model.browserName)\(app.store.pwa(for: model.id) ? " · PWA" : "")")
+                                    .font(.system(size: 15, weight: .bold))
+                                    .foregroundColor(theme.accent)
+                                Text(app.ride.real ? "현재 위치 · 기기 위치 권한 사용" : "모의 좌표 · \(app.ride.lat), \(app.ride.lon)")
+                                    .font(.system(size: 13))
+                                    .foregroundColor(theme.muted)
+                                Text("검증 실행 시 선택한 VPN 설정을 적용합니다. ipify에 접속해 외부 IPv4와 IPv6를 확인합니다. 접속 IP와 일반 요청 헤더가 전달되며 위치와 기기 진단 결과는 이 화면에서만 확인합니다.")
+                                    .font(.system(size: 12))
+                                    .foregroundColor(theme.muted)
+
+                                Text(statusText)
+                                    .font(.system(size: 14, weight: isError ? .bold : .regular))
+                                    .foregroundColor(isError ? theme.red : theme.accent)
+
+                                RetroButton(title: isWaitingNetwork ? "확인 중…" : "검증 실행", theme: theme, disabled: isWaitingNetwork) {
+                                    beginVerification()
+                                }
+
+                                HStack(spacing: 8) {
+                                    RetroButton(title: "이전", theme: theme) {
+                                        stopTimer()
+                                        app.page = .localForm(step: 2)
+                                    }
+                                    .frame(width: 96)
+                                    RetroButton(title: "다음", theme: theme, trailingArrow: true, primary: true) {
+                                        stopTimer()
+                                        app.page = .localForm(step: 3)
+                                    }
+                                }
+
+                                TicketSummaryCard(title: "검증할 승차권", trip: app.ride, editingStep: -1, isLocal: true, store: app.store, theme: theme)
+                            }
+                            .padding(10)
+                        }
                     }
                 }
             }
-            .onDisappear { stopTimer() }
         }
+        .onDisappear { stopTimer() }
     }
 
     private func beginVerification() {
@@ -694,6 +705,7 @@ struct DepartView: View {
     @State private var showInspectorModal = false
     @State private var inspectorRow: Int = 0
     @State private var runSilentVerify = false
+    @State private var checkingVerdict = false
     @State private var verifyStartAt: Date? = nil
     @State private var pollTimer: Timer?
 
@@ -766,25 +778,27 @@ struct DepartView: View {
                             TicketSummaryCard(title: "출발 승차권", trip: app.ride, editingStep: -1, isLocal: isLocal, store: app.store, theme: theme)
                         }
                         .padding(10)
-
-                        // Hidden 1x1 WebView for Express Silent Verification
-                        if runSilentVerify {
-                            RailWKWebView(
-                                controller: silentWebCtrl,
-                                store: app.store,
-                                trip: app.ride,
-                                proxyConfig: wg.proxyConfiguration,
-                                isVerifyMode: true,
-                                silentVerify: true,
-                                expectedIp: wg.expectedIp,
-                                onLastUrl: nil,
-                                onNonHttpsBlocked: nil
-                            )
-                            .frame(width: 1, height: 1)
-                            .opacity(0.01)
-                        }
                     }
                 }
+            }
+
+            // Hidden on-screen WebView for Express Silent Verification (outside ScrollView so iOS WebKit never throttles it)
+            if runSilentVerify {
+                RailWKWebView(
+                    controller: silentWebCtrl,
+                    store: app.store,
+                    location: app.location,
+                    trip: app.ride,
+                    proxyConfig: wg.proxyConfiguration,
+                    isVerifyMode: true,
+                    silentVerify: true,
+                    expectedIp: wg.expectedIp,
+                    onLastUrl: nil,
+                    onNonHttpsBlocked: nil
+                )
+                .frame(width: 2, height: 2)
+                .opacity(0.01)
+                .allowsHitTesting(false)
             }
 
             // Express Inspector Failure Dialog ("표 좀 봅시다" / "손님, 표 좀 보여주시겠습니까?")
@@ -834,6 +848,7 @@ struct DepartView: View {
         pollTimer?.invalidate()
         pollTimer = nil
         runSilentVerify = false
+        checkingVerdict = false
         app.goHome()
     }
 
@@ -842,6 +857,7 @@ struct DepartView: View {
         pollTimer?.invalidate()
         pollTimer = nil
         runSilentVerify = false
+        checkingVerdict = false
         failureMsg = msg
         if !isLocal {
             showInspectorModal = true
@@ -851,6 +867,7 @@ struct DepartView: View {
     private func startDeparture() {
         failureMsg = nil
         runSilentVerify = false
+        checkingVerdict = false
         verifyStartAt = nil
         beganAt = Date()
         statusText = "출발 준비 중…"
@@ -900,7 +917,11 @@ struct DepartView: View {
                 fail("검증 응답 시간이 지났습니다.")
                 return
             }
+            guard !checkingVerdict else { return }
+            checkingVerdict = true
             silentWebCtrl.readVerifyVerdict { verdict in
+                checkingVerdict = false
+                guard runSilentVerify, failureMsg == nil else { return }
                 guard let verdict else { return }
                 if verdict.isEmpty {
                     pollTimer?.invalidate()
@@ -993,6 +1014,7 @@ struct SaveLocationSheet: View {
             .frame(maxWidth: 380)
             .padding(14)
         }
+        .retroKeyboardToolbar()
     }
 }
 
@@ -1159,9 +1181,11 @@ struct SavedSitesSheet: View {
                     }
                     .padding(12)
                 }
+                .scrollDismissesKeyboard(.interactively)
             }
             .padding(12)
         }
+        .retroKeyboardToolbar()
         .onAppear {
             if startInAddMode {
                 let cat = store.savedSitesCatalog()

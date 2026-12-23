@@ -96,7 +96,7 @@ enum Boarding {
     }
 
     static func recent(startedAtMs: Int64, lastHandshakeMs: Int64, nowMs: Int64) -> Bool {
-        startedAtMs > 0 && lastHandshakeMs >= startedAtMs && lastHandshakeMs <= nowMs && (nowMs - lastHandshakeMs) <= maxHandshakeAgeMs
+        startedAtMs > 0 && lastHandshakeMs >= (startedAtMs - 2000) && lastHandshakeMs <= (nowMs + 5000) && (nowMs - lastHandshakeMs) <= maxHandshakeAgeMs
     }
 }
 

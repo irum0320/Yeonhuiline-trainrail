@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct RailTheme {
     let vintage: Bool
@@ -49,6 +50,24 @@ extension Color {
     }
 }
 
+func hideKeyboard() {
+    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+}
+
+struct RetroKeyboardToolbarModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        content.toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("완료") {
+                    hideKeyboard()
+                }
+                .font(.system(size: 15, weight: .bold))
+            }
+        }
+    }
+}
+
 struct RetroBevelModifier: ViewModifier {
     let theme: RailTheme
     let inset: Bool
@@ -66,26 +85,20 @@ struct RetroBevelModifier: ViewModifier {
         content
             .background(bg)
             .overlay(
-                GeometryReader { geo in
-                    let w = geo.size.width
-                    let h = geo.size.height
-                    ZStack {
-                        // Outer top & left
-                        Path { p in
-                            p.move(to: CGPoint(x: 0, y: h)); p.addLine(to: CGPoint(x: 0, y: 0)); p.addLine(to: CGPoint(x: w, y: 0))
-                        }.stroke(topLeftOuter, lineWidth: 2)
-                        // Outer bottom & right
-                        Path { p in
-                            p.move(to: CGPoint(x: w, y: 0)); p.addLine(to: CGPoint(x: w, y: h)); p.addLine(to: CGPoint(x: 0, y: h))
-                        }.stroke(botRightOuter, lineWidth: 2)
-                        // Inner bevel
-                        Path { p in
-                            p.move(to: CGPoint(x: 1.5, y: h - 1.5)); p.addLine(to: CGPoint(x: 1.5, y: 1.5)); p.addLine(to: CGPoint(x: w - 1.5, y: 1.5))
-                        }.stroke(topLeftInner, lineWidth: 1)
-                        Path { p in
-                            p.move(to: CGPoint(x: w - 1.5, y: 1.5)); p.addLine(to: CGPoint(x: w - 1.5, y: h - 1.5)); p.addLine(to: CGPoint(x: 1.5, y: h - 1.5))
-                        }.stroke(botRightInner, lineWidth: 1)
-                    }
+                Canvas { ctx, size in
+                    let w = size.width
+                    let h = size.height
+                    guard w > 3, h > 3 else { return }
+                    // Outer 1.5pt crisp inset border
+                    ctx.fill(Path(CGRect(x: 0, y: 0, width: w, height: 1.5)), with: .color(topLeftOuter))
+                    ctx.fill(Path(CGRect(x: 0, y: 0, width: 1.5, height: h)), with: .color(topLeftOuter))
+                    ctx.fill(Path(CGRect(x: 0, y: h - 1.5, width: w, height: 1.5)), with: .color(botRightOuter))
+                    ctx.fill(Path(CGRect(x: w - 1.5, y: 0, width: 1.5, height: h)), with: .color(botRightOuter))
+                    // Inner 1pt bevel
+                    ctx.fill(Path(CGRect(x: 1.5, y: 1.5, width: w - 3, height: 1)), with: .color(topLeftInner))
+                    ctx.fill(Path(CGRect(x: 1.5, y: 1.5, width: 1, height: h - 3)), with: .color(topLeftInner))
+                    ctx.fill(Path(CGRect(x: 1.5, y: h - 2.5, width: w - 3, height: 1)), with: .color(botRightInner))
+                    ctx.fill(Path(CGRect(x: w - 2.5, y: 1.5, width: 1, height: h - 3)), with: .color(botRightInner))
                 }
                 .allowsHitTesting(false)
             )
@@ -95,6 +108,10 @@ struct RetroBevelModifier: ViewModifier {
 extension View {
     func retroBevel(_ theme: RailTheme, inset: Bool = false, primary: Bool = false, fill: Color? = nil) -> some View {
         modifier(RetroBevelModifier(theme: theme, inset: inset, primary: primary, fillColor: fill))
+    }
+
+    func retroKeyboardToolbar() -> some View {
+        modifier(RetroKeyboardToolbarModifier())
     }
 }
 
@@ -108,11 +125,11 @@ struct RetroButtonStyle: ButtonStyle {
         let isPrimary = primary || selected
         let isDown = configuration.isPressed || selected
         configuration.label
-            .font(.system(size: primary ? 16 : 14, weight: .bold))
+            .font(.system(size: primary ? 16 : (minHeight <= 36 ? 13 : 14), weight: .bold))
             .foregroundColor(isPrimary ? .white : theme.ink)
             .frame(minHeight: minHeight)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
+            .padding(.horizontal, minHeight <= 38 ? 6 : 10)
+            .padding(.vertical, minHeight <= 38 ? 4 : 6)
             .retroBevel(theme, inset: isDown, primary: isPrimary)
     }
 }
@@ -138,6 +155,7 @@ struct RetroButton: View {
                 Text(title)
                     .multilineTextAlignment(.center)
                     .lineLimit(2)
+                    .minimumScaleFactor(0.75)
                     .foregroundColor(disabled ? theme.muted : (destructive && !primary && !selected ? theme.red : (primary || selected ? .white : theme.ink)))
                 if trailingArrow {
                     Spacer(minLength: 4)

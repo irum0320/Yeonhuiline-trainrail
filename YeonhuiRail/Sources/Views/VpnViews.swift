@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 struct ManualVpnView: View {
@@ -238,19 +239,34 @@ struct VpnEditorView: View {
 
                     Text("프로필 이름").font(.system(size: 13, weight: .bold)).foregroundColor(theme.ink)
                     RetroTextField(placeholder: "예) 집, 회사", text: $nameInput, theme: theme)
-                    Text("이름, WireGuard 구성, 희망 IP를 iOS 키체인에 암호화해 저장합니다.")
+                    Text("이름, WireGuard 구성, 희망 IP를 기기에 안전하게 저장합니다.")
                         .font(.system(size: 12))
                         .foregroundColor(theme.muted)
 
-                    RetroButton(title: "conf 파일 가져오기", theme: theme, icon: "folder") {
-                        showConfImporter = true
+                    HStack(spacing: 6) {
+                        RetroButton(title: "conf 파일 가져오기", theme: theme, icon: "folder") {
+                            hideKeyboard()
+                            showConfImporter = true
+                        }
+                        RetroButton(title: "붙여넣기", theme: theme) {
+                            hideKeyboard()
+                            if let clip = UIPasteboard.general.string, !clip.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                confInput = clip
+                                errorMsg = ""
+                                app.showToast("클립보드에서 붙여넣었습니다.")
+                            } else {
+                                app.showToast("복사한 텍스트가 없습니다.")
+                            }
+                        }
+                        .frame(width: 92)
                     }
 
                     TextEditor(text: $confInput)
                         .font(.system(size: 12.5, design: .monospaced))
                         .autocapitalization(.none)
                         .disableAutocorrection(true)
-                        .frame(minHeight: 190)
+                        .scrollContentBackground(.hidden)
+                        .frame(minHeight: 180)
                         .padding(4)
                         .retroBevel(theme, inset: true, fill: .white)
 
@@ -297,6 +313,7 @@ struct VpnEditorView: View {
                 }
                 .padding(12)
             }
+            .scrollDismissesKeyboard(.interactively)
         }
         .onAppear {
             if let existing = app.store.vpnCatalog.entry(named: initialProfile) {
@@ -315,7 +332,7 @@ struct VpnEditorView: View {
             }
             Button("취소", role: .cancel) {}
         }
-        .fileImporter(isPresented: $showConfImporter, allowedContentTypes: [.plainText, .data, UTType(filenameExtension: "conf") ?? .data]) { res in
+        .fileImporter(isPresented: $showConfImporter, allowedContentTypes: [.item]) { res in
             switch res {
             case .success(let url):
                 let granted = url.startAccessingSecurityScopedResource()

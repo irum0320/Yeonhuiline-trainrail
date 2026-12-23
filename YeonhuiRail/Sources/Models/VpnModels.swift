@@ -341,6 +341,19 @@ enum VpnKeychain {
     private static let service = "kr.co.fusionland.yeonhuirail.vpn"
     private static let account = "vpn-catalog-v1"
 
+    private static var fallbackURL: URL? {
+        guard let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        let dir = base.appendingPathComponent("YeonhuiRail", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        var rv = URLResourceValues()
+        rv.isExcludedFromBackup = true
+        var mutableDir = dir
+        try? mutableDir.setResourceValues(rv)
+        return dir.appendingPathComponent("vpn-catalog.dat")
+    }
+
     static func load() -> VpnCatalog {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -355,6 +368,11 @@ enum VpnKeychain {
            let decoded = try? JSONDecoder().decode(VpnCatalog.self, from: data) {
             return decoded
         }
+        if let url = fallbackURL,
+           let data = try? Data(contentsOf: url),
+           let decoded = try? JSONDecoder().decode(VpnCatalog.self, from: data) {
+            return decoded
+        }
         return VpnCatalog()
     }
 
@@ -366,13 +384,30 @@ enum VpnKeychain {
             kSecAttrAccount as String: account
         ]
         SecItemDelete(query as CFDictionary)
-        guard !catalog.isEmpty else { return }
+        if catalog.isEmpty {
+            if let url = fallbackURL { try? FileManager.default.removeItem(at: url) }
+            return
+        }
         var add = query
         add[kSecValueData as String] = data
         add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         let status = SecItemAdd(add as CFDictionary, nil)
-        guard status == errSecSuccess else {
-            throw ValidationError("키체인에 VPN 구성을 저장하지 못했습니다.")
+        if status == errSecSuccess {
+            if let url = fallbackURL { try? FileManager.default.removeItem(at: url) }
+            return
+        }
+        // Fallback for sideload certificates without Keychain access-group entitlements (-34018)
+        guard let url = fallbackURL else {
+            throw ValidationError("VPN 구성을 저장하지 못했습니다. (코드 \(status))")
+        }
+        do {
+            try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            var rv = URLResourceValues()
+            rv.isExcludedFromBackup = true
+            var mutableURL = url
+            try? mutableURL.setResourceValues(rv)
+        } catch {
+            throw ValidationError("VPN 구성을 저장하지 못했습니다.")
         }
     }
 }

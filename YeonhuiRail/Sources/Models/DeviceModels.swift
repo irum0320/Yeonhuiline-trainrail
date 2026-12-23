@@ -68,7 +68,16 @@ final class DeviceModel: Identifiable {
         self.tablet = tablet
     }
 
+    var isRealDevice: Bool {
+        id == 0 && value == nil
+    }
+
+    var supportsBrowserChoice: Bool {
+        type == .android && !isRealDevice
+    }
+
     var browserName: String {
+        if isRealDevice { return "iPhone 웹뷰" }
         switch type {
         case .raw: return "직접 입력"
         case .iphone: return "Safari"
@@ -116,7 +125,7 @@ final class DeviceModel: Identifiable {
             }
             return "\(name)\niPhone · Safari \(value ?? "")"
         case .android:
-            guard let val = value else { return name }
+            guard let val = value else { return "\(name)\n현재 iPhone 기본값" }
             let base = "\(name)\n\(val)\nAndroid \(os)\(tablet ? " · 태블릿" : "")"
             let bver = app == .chrome ? chrome : (app == .samsung ? samsung : webView)
             return bver.isEmpty ? base : "\(base)\n\(app.label) \(bver)"
@@ -221,6 +230,12 @@ final class DeviceModels {
             }
         }
         all[id] = DeviceModel(id: id, name: name, value: value, type: type, os: os, webView: webView, tablet: tablet)
+    }
+
+    func customUserAgent(for id: Int) -> String? {
+        let model = get(id)
+        if model.isRealDevice { return nil }
+        return userAgent(for: id, defaultAgent: "")
     }
 
     func userAgent(for id: Int, defaultAgent: String) -> String {

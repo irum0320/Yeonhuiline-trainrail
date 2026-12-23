@@ -628,17 +628,20 @@ final class RailStore: ObservableObject {
         automaticHomeIcon ? HomeIcon.automatic(vintage: vintage) : (savedHomeIcon ?? HomeIcon.automatic(vintage: vintage))
     }
 
-    func setHomeIcon(followTheme: Bool, manualChoice: HomeIcon) {
-        guard allStationsDiscovered else { return }
+    func setHomeIcon(followTheme: Bool, manualChoice: HomeIcon, completion: ((Bool) -> Void)? = nil) {
+        guard allStationsDiscovered else {
+            completion?(false)
+            return
+        }
         railDefaults.set(followTheme, forKey: "launcher.auto")
         railDefaults.set(manualChoice.isPortrait, forKey: "launcher.faces")
         railDefaults.set(manualChoice.rawValue, forKey: manualChoice.isPortrait ? "launcher.portrait" : "launcher.train")
-        syncHomeIcon()
+        syncHomeIcon(completion: completion)
         bump()
     }
 
-    func syncHomeIcon() {
-        HomeIcon.applyToSystem(currentHomeIcon)
+    func syncHomeIcon(completion: ((Bool) -> Void)? = nil) {
+        HomeIcon.applyToSystem(currentHomeIcon, completion: completion)
     }
 
     // MARK: - Encrypted Backup (.yhr) Snapshot & Restore

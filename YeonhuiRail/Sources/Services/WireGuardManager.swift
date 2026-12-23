@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import UIKit
 import WireGuardBridge
 
 enum VpnState: String, Equatable {
@@ -27,12 +28,31 @@ final class WireGuardManager: ObservableObject {
 
     private var startedAtMs: Int64 = 0
     private var confirmedAtUptime: TimeInterval = 0
+    private var sessionToken: UInt64 = 0
     private var pollTimer: Timer?
     private let workQueue = DispatchQueue(label: "kr.co.fusionland.wg.engine")
+    private var fgObserver: NSObjectProtocol?
+
+    init() {
+        fgObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.willEnterForegroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.handleForegroundResume()
+        }
+    }
+
+    deinit {
+        if let fgObserver {
+            NotificationCenter.default.removeObserver(fgObserver)
+        }
+        stopPolling()
+    }
 
     var isConfirmed: Bool {
         let age = ProcessInfo.processInfo.systemUptime - confirmedAtUptime
-        return state == .connected && proxyPort > 0 && age >= 0 && age <= 5.0
+        return state == .connected && proxyPort > 0 && age >= 0 && age <= 12.0
     }
 
     func isConfirmed(profile: String) -> Bool {
@@ -47,49 +67,72 @@ final class WireGuardManager: ObservableObject {
         guard proxyPort > 0,
               let nwPort = NWEndpoint.Port(rawValue: proxyPort) else { return nil }
         let endpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: nwPort)
-        return ProxyConfiguration(httpCONNECTProxy: endpoint)
+        var config = ProxyConfiguration(httpCONNECTProxy: endpoint)
+        // Prevent WebKit from silently bypassing the WireGuard tunnel on transient proxy errors
+        config.allowFailover = false
+        return config
+    }
+
+    func handleForegroundResume() {
+        guard state.isRunning else { return }
+        // Give a brief grace window while rebinding UDP socket & re-sampling handshake on wake
+        if state == .connected && proxyPort > 0 {
+            confirmedAtUptime = ProcessInfo.processInfo.systemUptime
+        }
+        let token = sessionToken
+        workQueue.async { [weak self] in
+            WGRefresh()
+            DispatchQueue.main.async {
+                guard let self, self.sessionToken == token, self.state.isRunning else { return }
+                self.sampleHandshake()
+            }
+        }
     }
 
     func start(entry: VpnEntry) {
         if state.isRunning && activeProfile == entry.name { return }
-        stopSyncInternal()
-        DispatchQueue.main.async {
-            self.lastError = ""
-            self.activeProfile = entry.name
-            self.expectedIp = entry.expectedIp
-            self.state = .starting
-            self.proxyPort = 0
-            self.confirmedAtUptime = 0
-        }
+        stopPolling()
+        sessionToken &+= 1
+        let token = sessionToken
+
+        lastError = ""
+        activeProfile = entry.name
+        expectedIp = entry.expectedIp
+        state = .starting
+        proxyPort = 0
+        startedAtMs = 0
+        confirmedAtUptime = 0
+        rxBytes = 0
+        txBytes = 0
 
         let conf = entry.profile
-        let name = entry.name
         workQueue.async { [weak self] in
             guard let self else { return }
+            WGStop()
             var cBuf = Array(conf.utf8CString)
             let rawPtr = cBuf.withUnsafeMutableBufferPointer { WGStart($0.baseAddress) }
             defer { WGFreeString(rawPtr) }
             guard let rawPtr else {
-                self.fail(message: "WireGuard 엔진 응답 없음")
+                self.fail(token: token, message: "WireGuard 엔진 응답 없음")
                 return
             }
             let jsonStr = String(cString: rawPtr)
             guard let data = jsonStr.data(using: .utf8),
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                self.fail(message: "WireGuard 응답 파싱 실패")
+                self.fail(token: token, message: "WireGuard 응답 파싱 실패")
                 return
             }
             let ok = obj["ok"] as? Bool ?? false
             if !ok {
                 let errMsg = obj["error"] as? String ?? "WireGuard 시작 실패"
-                self.fail(message: errMsg)
+                self.fail(token: token, message: errMsg)
                 return
             }
             let port = UInt16(obj["port"] as? Int ?? 0)
             let started = (obj["startedAtMs"] as? NSNumber)?.int64Value ?? Int64(Date().timeIntervalSince1970 * 1000)
 
             DispatchQueue.main.async {
-                guard self.activeProfile == name else { return }
+                guard self.sessionToken == token else { return }
                 self.proxyPort = port
                 self.startedAtMs = started
                 self.state = .active
@@ -101,11 +144,13 @@ final class WireGuardManager: ObservableObject {
     func stop() {
         guard state.isRunning || state == .stopping else { return }
         stopPolling()
+        sessionToken &+= 1
+        let token = sessionToken
         state = .stopping
         workQueue.async { [weak self] in
             WGStop()
             DispatchQueue.main.async {
-                guard let self else { return }
+                guard let self, self.sessionToken == token else { return }
                 self.state = .off
                 self.activeProfile = ""
                 self.expectedIp = ""
@@ -118,15 +163,9 @@ final class WireGuardManager: ObservableObject {
         }
     }
 
-    private func stopSyncInternal() {
-        stopPolling()
-        workQueue.sync {
-            WGStop()
-        }
-    }
-
-    private func fail(message: String) {
+    private func fail(token: UInt64, message: String) {
         DispatchQueue.main.async {
+            guard self.sessionToken == token else { return }
             self.stopPolling()
             self.lastError = message
             self.state = .failed
@@ -153,6 +192,7 @@ final class WireGuardManager: ObservableObject {
 
     private func sampleHandshake() {
         let started = startedAtMs
+        let token = sessionToken
         workQueue.async { [weak self] in
             guard let self else { return }
             let rawPtr = WGStatusJSON()
@@ -169,7 +209,7 @@ final class WireGuardManager: ObservableObject {
             let ok = running && Boarding.recent(startedAtMs: started, lastHandshakeMs: lastHs, nowMs: nowMs)
 
             DispatchQueue.main.async {
-                guard self.state.isRunning else { return }
+                guard self.sessionToken == token, self.state.isRunning else { return }
                 self.rxBytes = rx
                 self.txBytes = tx
                 if ok {

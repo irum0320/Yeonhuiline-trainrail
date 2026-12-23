@@ -188,6 +188,7 @@ struct OmakeCollectionView: View {
                 .padding(.bottom, 6)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
@@ -397,24 +398,25 @@ struct ConsistEditorSheet: View {
             RetroWindow(title: "오마케 · 자율 편성", icon: "train_icon", theme: theme, onClose: { dismiss() }) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 10) {
-                        HStack(spacing: 5) {
-                            Text("\(cars.count) / \(Consist.maxCars)량")
+                        HStack(spacing: 4) {
+                            Text("\(cars.count)/\(Consist.maxCars)량")
                                 .font(.system(size: 13, weight: .bold))
                                 .foregroundColor(theme.accent)
-                            Spacer()
+                                .lineLimit(1)
+                            Spacer(minLength: 2)
                             RetroButton(title: "선두", theme: theme, selected: !adding && cursor == 0, minHeight: 34, disabled: cars.isEmpty) {
                                 focus(0, adding: false)
                             }
-                            .frame(width: 56)
+                            .frame(width: 50)
                             RetroButton(title: "＋추가", theme: theme, selected: adding && cursor == cars.count && !cars.isEmpty, minHeight: 34, disabled: cars.isEmpty || cars.count >= Consist.maxCars) {
                                 focus(cars.count, adding: true)
                             }
-                            .frame(width: 68)
+                            .frame(width: 62)
                             RetroButton(title: "비우기", theme: theme, minHeight: 34, disabled: cars.isEmpty) {
                                 cars.removeAll()
                                 focus(0, adding: true)
                             }
-                            .frame(width: 64)
+                            .frame(width: 58)
                         }
 
                         // Consist Strip (right-to-left: lead car at right, matching Android!)

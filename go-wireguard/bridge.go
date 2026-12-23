@@ -271,6 +271,7 @@ func resolveEndpoint(endpoint string) (string, error) {
 }
 
 func (t *activeTunnel) ipAllowed(addr netip.Addr) bool {
+	addr = addr.Unmap()
 	if t.ipv4FullTunnel && !addr.Is4() {
 		return false
 	}
@@ -344,8 +345,8 @@ func (t *activeTunnel) handleProxyConn(ctx context.Context, client net.Conn) {
 
 	if strings.EqualFold(req.Method, http.MethodConnect) {
 		target := req.Host
-		if !strings.Contains(target, ":") {
-			target = net.JoinHostPort(target, "443")
+		if _, _, splitErr := net.SplitHostPort(target); splitErr != nil {
+			target = net.JoinHostPort(strings.Trim(target, "[]"), "443")
 		}
 		dialCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		upstream, err := t.dialThroughTunnel(dialCtx, target)
@@ -382,8 +383,8 @@ func (t *activeTunnel) handleProxyConn(ctx context.Context, client net.Conn) {
 	if target == "" && req.URL != nil {
 		target = req.URL.Host
 	}
-	if !strings.Contains(target, ":") {
-		target = net.JoinHostPort(target, "80")
+	if _, _, splitErr := net.SplitHostPort(target); splitErr != nil {
+		target = net.JoinHostPort(strings.Trim(target, "[]"), "80")
 	}
 	dialCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	upstream, err := t.dialThroughTunnel(dialCtx, target)
@@ -431,12 +432,28 @@ func WGStart(confC *C.char) *C.char {
 	}
 
 	localAddrs := make([]netip.Addr, 0, len(cfg.addresses))
+	hasV4Addr := false
+	hasV6Addr := false
 	for _, pfx := range cfg.addresses {
-		localAddrs = append(localAddrs, pfx.Addr())
+		a := pfx.Addr().Unmap()
+		localAddrs = append(localAddrs, a)
+		if a.Is4() {
+			hasV4Addr = true
+		} else if a.Is6() {
+			hasV6Addr = true
+		}
 	}
 	dnsAddrs := cfg.dns
 	if len(dnsAddrs) == 0 {
-		dnsAddrs = []netip.Addr{netip.MustParseAddr("1.1.1.1")}
+		if hasV4Addr {
+			dnsAddrs = append(dnsAddrs, netip.MustParseAddr("1.1.1.1"))
+		}
+		if hasV6Addr && !cfg.ipv4FullTunnel {
+			dnsAddrs = append(dnsAddrs, netip.MustParseAddr("2606:4700:4700::1111"))
+		}
+		if len(dnsAddrs) == 0 {
+			dnsAddrs = []netip.Addr{netip.MustParseAddr("1.1.1.1")}
+		}
 	}
 
 	var uapi strings.Builder
@@ -466,6 +483,7 @@ func WGStart(confC *C.char) *C.char {
 		return cJSON(map[string]any{"ok": false, "error": "터널 초기화 실패: " + err.Error()})
 	}
 
+	startedAtMs := time.Now().UnixMilli()
 	dev := device.NewDevice(tunDev, conn.NewDefaultBind(), device.NewLogger(device.LogLevelSilent, ""))
 	if err := dev.IpcSet(uapi.String()); err != nil {
 		dev.Close()
@@ -489,7 +507,7 @@ func WGStart(confC *C.char) *C.char {
 		tnet:           tnet,
 		listener:       ln,
 		port:           port,
-		startedAtMs:    time.Now().UnixMilli(),
+		startedAtMs:    startedAtMs,
 		allowedIPs:     allAllowed,
 		ipv4FullTunnel: cfg.ipv4FullTunnel,
 		cancel:         cancel,
@@ -513,6 +531,16 @@ func WGStop() {
 	mu.Lock()
 	defer mu.Unlock()
 	stopLocked()
+}
+
+//export WGRefresh
+func WGRefresh() {
+	mu.Lock()
+	at := current
+	mu.Unlock()
+	if at != nil && at.dev != nil {
+		_ = at.dev.BindUpdate()
+	}
 }
 
 //export WGStatusJSON

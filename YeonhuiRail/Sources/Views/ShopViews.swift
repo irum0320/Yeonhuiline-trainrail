@@ -190,6 +190,7 @@ struct ShopView: View {
                     .padding(10)
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
         }
         .onAppear { syncDrafts() }
         .onChange(of: editStep) { _, _ in syncDrafts() }
@@ -265,6 +266,7 @@ struct ShopView: View {
 struct ThemeExamView: View {
     @ObservedObject var app: AppCoordinator
     @State private var round: QuizRound?
+    @State private var questionStep: Int = 0
     @State private var wrongQuestion: QuizQuestion?
     @State private var wrongAnswer: String = ""
     @State private var passedExam = false
@@ -328,56 +330,57 @@ struct ThemeExamView: View {
                             }
                         }
                     } else if let r = round, let q = r.current {
-                        RetroSectionHeader(title: q.topic, trailing: "\(r.score + 1) / 3", theme: theme)
-                        HStack(spacing: 4) {
-                            ForEach(0..<3, id: \.self) { i in
-                                Rectangle()
-                                    .fill(i < r.score ? theme.green : (i == r.score ? theme.accent : Color(hex: 0xB1B3BA)))
-                                    .frame(height: 6)
+                        VStack(alignment: .leading, spacing: 12) {
+                            RetroSectionHeader(title: q.topic, trailing: "\(r.score + 1) / 3", theme: theme)
+                            HStack(spacing: 4) {
+                                ForEach(0..<3, id: \.self) { i in
+                                    Rectangle()
+                                        .fill(i < r.score ? theme.green : (i == r.score ? theme.accent : Color(hex: 0xB1B3BA)))
+                                        .frame(height: 6)
+                                }
                             }
-                        }
-                        Text(q.prompt)
-                            .font(.system(size: 17, weight: .bold))
-                            .foregroundColor(theme.ink)
-                            .padding(12)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .retroBevel(theme, inset: true, fill: Color(hex: 0xFFFCF0))
+                            Text(q.prompt)
+                                .font(.system(size: 17, weight: .bold))
+                                .foregroundColor(theme.ink)
+                                .padding(12)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .retroBevel(theme, inset: true, fill: Color(hex: 0xFFFCF0))
 
-                        ForEach(Array(r.options.enumerated()), id: \.offset) { idx, opt in
-                            let letter = String(UnicodeScalar(65 + idx)!)
-                            HStack(spacing: 6) {
-                                Text(letter)
-                                    .font(.system(size: 15, weight: .bold))
-                                    .foregroundColor(theme.accent)
-                                    .frame(width: 24)
-                                RetroButton(title: opt, theme: theme, minHeight: 48) {
-                                    if r.answer(question: q, choice: opt) {
-                                        if r.failed {
-                                            wrongQuestion = q
-                                            wrongAnswer = opt
-                                        } else if r.passed {
-                                            app.store.certify(round: r)
-                                            passedExam = true
-                                        } else {
-                                            // Trigger SwiftUI refresh for next question
-                                            round = r
-                                            wrongAnswer = UUID().uuidString
+                            ForEach(Array(r.options.enumerated()), id: \.offset) { idx, opt in
+                                let letter = String(UnicodeScalar(65 + idx)!)
+                                HStack(spacing: 6) {
+                                    Text(letter)
+                                        .font(.system(size: 15, weight: .bold))
+                                        .foregroundColor(theme.accent)
+                                        .frame(width: 24)
+                                    RetroButton(title: opt, theme: theme, minHeight: 48) {
+                                        if r.answer(question: q, choice: opt) {
+                                            if r.failed {
+                                                wrongQuestion = q
+                                                wrongAnswer = opt
+                                            } else if r.passed {
+                                                app.store.certify(round: r)
+                                                passedExam = true
+                                            } else {
+                                                questionStep += 1
+                                            }
                                         }
                                     }
                                 }
                             }
-                        }
 
-                        RetroRule()
-                        Text(r.score == 0
-                             ? "세 문제를 연속으로 맞히면 5덕으로 바꿀 수 있습니다. 한 문제라도 틀리면 처음부터 다시 도전하세요."
-                             : "정답입니다! \(r.score)문제 연속 정답 · 남은 문제 \(3 - r.score)개")
-                            .font(.system(size: 12))
-                            .foregroundColor(theme.muted)
+                            RetroRule()
+                            Text(r.score == 0
+                                 ? "세 문제를 연속으로 맞히면 5덕으로 바꿀 수 있습니다. 한 문제라도 틀리면 처음부터 다시 도전하세요."
+                                 : "정답입니다! \(r.score)문제 연속 정답 · 남은 문제 \(3 - r.score)개")
+                                .font(.system(size: 12))
+                                .foregroundColor(theme.muted)
 
-                        RetroButton(title: "정비로", theme: theme) {
-                            app.page = .shop(editStep: nil)
+                            RetroButton(title: "정비로", theme: theme) {
+                                app.page = .shop(editStep: nil)
+                            }
                         }
+                        .id(questionStep)
                     }
                 }
                 .padding(12)
@@ -390,6 +393,7 @@ struct ThemeExamView: View {
         wrongQuestion = nil
         wrongAnswer = ""
         passedExam = false
+        questionStep = 0
         round = app.store.quizBank.draw()
     }
 }
@@ -471,6 +475,7 @@ struct DispatchView: View {
                     .padding(10)
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
         }
     }
 }
@@ -585,7 +590,11 @@ struct IconPickerView: View {
                         .frame(width: 96)
                         RetroButton(title: "적용", theme: theme, trailingArrow: true, primary: true) {
                             if followTheme || unlocked {
-                                store.setHomeIcon(followTheme: followTheme, manualChoice: manualChoice)
+                                store.setHomeIcon(followTheme: followTheme, manualChoice: manualChoice) { ok in
+                                    if !ok {
+                                        app.showToast("설정은 저장했으나 iOS에서 아이콘 변경이 지원되지 않습니다.")
+                                    }
+                                }
                                 app.page = .shop(editStep: nil)
                             }
                         }
@@ -715,9 +724,11 @@ struct BackupSheetView: View {
                     }
                     .padding(14)
                 }
+                .scrollDismissesKeyboard(.interactively)
             }
             .padding(12)
         }
+        .retroKeyboardToolbar()
         .fileExporter(
             isPresented: $showExporter,
             document: exportDoc,
@@ -729,7 +740,7 @@ struct BackupSheetView: View {
                 dismiss()
             }
         }
-        .fileImporter(isPresented: $showImporter, allowedContentTypes: [.data]) { res in
+        .fileImporter(isPresented: $showImporter, allowedContentTypes: [.item]) { res in
             if case .success(let url) = res {
                 let granted = url.startAccessingSecurityScopedResource()
                 defer { if granted { url.stopAccessingSecurityScopedResource() } }

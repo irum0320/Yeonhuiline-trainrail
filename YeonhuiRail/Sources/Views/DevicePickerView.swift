@@ -174,12 +174,16 @@ struct AddDeviceSheet: View {
                             Text("User-Agent 값만 한 줄로 입력하세요.").font(.system(size: 12)).foregroundColor(theme.muted)
                             TextEditor(text: $rawUA)
                                 .font(.system(size: 13, design: .monospaced))
+                                .autocapitalization(.none)
+                                .disableAutocorrection(true)
+                                .scrollContentBackground(.hidden)
                                 .frame(height: 110)
                                 .padding(4)
                                 .retroBevel(theme, inset: true, fill: .white)
                             HStack(spacing: 6) {
                                 RetroButton(title: "선택값 불러오기", theme: theme, minHeight: 38) {
-                                    rawUA = app.store.devices.userAgent(for: currentSelected, defaultAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.6 Mobile/15E148 Safari/604.1")
+                                    let fallbackUA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.6 Mobile/15E148 Safari/604.1"
+                                    rawUA = app.store.devices.customUserAgent(for: currentSelected) ?? fallbackUA
                                 }
                                 RetroButton(title: "붙여넣기", theme: theme, minHeight: 38) {
                                     if let clip = UIPasteboard.general.string, !clip.isEmpty {
@@ -205,10 +209,12 @@ struct AddDeviceSheet: View {
                     }
                     .padding(12)
                 }
+                .scrollDismissesKeyboard(.interactively)
             }
             .padding(10)
         }
-        .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.json, .plainText, .data]) { res in
+        .retroKeyboardToolbar()
+        .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.item]) { res in
             switch res {
             case .success(let url):
                 let granted = url.startAccessingSecurityScopedResource()
@@ -374,6 +380,7 @@ struct BrowserVersionSheet: View {
             .frame(maxWidth: 400)
             .padding(12)
         }
+        .retroKeyboardToolbar()
         .onAppear {
             selectedApp = model.app
             chromeVer = model.chrome

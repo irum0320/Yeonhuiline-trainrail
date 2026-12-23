@@ -84,6 +84,9 @@ final class RailSceneUIView: UIView {
     private var onProgress: ((Int, Bool) -> Void)?
 
     private var displayLink: CADisplayLink?
+    private var bgObserver: NSObjectProtocol?
+    private var fgObserver: NSObjectProtocol?
+    private var isInBackground: Bool = false
     private var startedAt: CFTimeInterval = 0
     private var lastFrameAt: CFTimeInterval = 0
     private var playheadMs: Int = 0
@@ -109,13 +112,39 @@ final class RailSceneUIView: UIView {
         backgroundColor = .black
         isOpaque = true
         contentMode = .redraw
+        bgObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.isInBackground = true
+            self?.stopDisplayLink()
+        }
+        fgObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.willEnterForegroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.isInBackground = false
+            self.lastFrameAt = 0
+            if self.window != nil {
+                self.startDisplayLink()
+            }
+        }
+    }
+
+    deinit {
+        if let bgObserver { NotificationCenter.default.removeObserver(bgObserver) }
+        if let fgObserver { NotificationCenter.default.removeObserver(fgObserver) }
+        stopDisplayLink()
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        if window != nil {
+        if window != nil && !isInBackground {
             startDisplayLink()
         } else {
             stopDisplayLink()
@@ -428,8 +457,10 @@ final class RailSceneUIView: UIView {
     private func drawSky(_ ctx: CGContext, d: Double) {
         let skyName = vintage ? "sky_wide_dusk" : "sky_wide_day"
         let cloudName = vintage ? "sunset_cloud" : "han_cloud"
-        fillRect(ctx, x: leftEdge - 1, y: 108, w: (rightEdge - leftEdge) + 2, h: 143, argb: vintage ? -10600 : -4198657)
-        drawImage(ctx, name: skyName, x: -144, y: -96)
+        // Base upper sky & lower horizon fills prevent black bars on wide landscape iPhones
+        fillRect(ctx, x: leftEdge - 2, y: -sceneTop - 4, w: (rightEdge - leftEdge) + 4, h: 120 + sceneTop, argb: vintage ? Int32(bitPattern: 0xFF532A4E) : Int32(bitPattern: 0xFF4598DC))
+        fillRect(ctx, x: leftEdge - 2, y: 108, w: (rightEdge - leftEdge) + 4, h: 160, argb: vintage ? -10600 : -4198657)
+        drawTiles(ctx, name: skyName, startX: -144, y: -96)
         let cx = -CGFloat((3.0 * d).truncatingRemainder(dividingBy: 320.0))
         let cy = -max(0, sceneTop - 25) * 0.36
         drawTiles(ctx, name: cloudName, startX: cx, y: cy)
@@ -563,7 +594,7 @@ final class RailSceneUIView: UIView {
         } else {
             seaName = vintage ? "south_sea_dusk" : "south_sea_day"
         }
-        drawImage(ctx, name: seaName, x: -144, y: 0)
+        drawTiles(ctx, name: seaName, startX: -144, y: 0)
 
         // Bridge pylons
         ctx.clip(to: CGRect(x: bStart, y: -25, width: max(0, bEnd - bStart), height: 276))
